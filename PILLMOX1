@@ -1,0 +1,461 @@
+/***********************************************************************
+ SMART MEDICINE DISPENSER – FINAL ENHANCED UI VERSION
+ PLATFORM : ESP32 + NTP + LCD + BLYNK
+ VERSION  : FINAL SUBMISSION (AUTO-STABLE)
+************************************************************************/
+
+/***********************************************************************
+ ============================ BLYNK CONFIG =============================
+************************************************************************/
+#define BLYNK_PRINT Serial
+#define BLYNK_TEMPLATE_ID "TMPL3hpvQsAHy"
+#define BLYNK_TEMPLATE_NAME "esp32"
+#define BLYNK_AUTH_TOKEN "izaFbkS9aOt5osmP68kMUtwDkEBnmNhs"
+
+/***********************************************************************
+ ============================ LIBRARIES ================================
+************************************************************************/
+#include <WiFi.h>
+#include <BlynkSimpleEsp32.h>
+#include <Wire.h>
+#include <LiquidCrystal_I2C.h>
+#include <ESP32Servo.h>
+#include <time.h>
+
+/***********************************************************************
+ ============================ WIFI CONFIG ===============================
+************************************************************************/
+char ssid[] = "RedmiNote13";
+char pass[] = "1shoaib4045";
+
+/***********************************************************************
+ ============================ LCD CONFIG ================================
+************************************************************************/
+LiquidCrystal_I2C lcd(0x27, 16, 2);
+
+/***********************************************************************
+ ============================ SERVO CONFIG ==============================
+************************************************************************/
+Servo servoMorning;
+Servo servoEvening;
+Servo servoNight;
+
+#define SERVO_M_PIN 13
+#define SERVO_E_PIN 12
+#define SERVO_N_PIN 14
+
+/***********************************************************************
+ ============================ BUTTON CONFIG =============================
+************************************************************************/
+#define BTN_SET   33
+#define BTN_UP    32
+#define BTN_DOWN  25
+
+/***********************************************************************
+ ============================ ALERT CONFIG ==============================
+************************************************************************/
+#define BUZZER 26
+#define LED    27
+
+/***********************************************************************
+ ============================ SYSTEM FLAGS ==============================
+************************************************************************/
+bool autoModeEnabled = false;
+bool ntpTimeReady    = false;
+bool wifiReady       = false;
+
+/***********************************************************************
+ ============================ STATUS STRINGS ============================
+************************************************************************/
+String systemStatus = "BOOTING";
+String lastAction   = "NONE";
+
+/***********************************************************************
+ ============================ SERVO SETTINGS ============================
+************************************************************************/
+int servoAngleDegrees = 180;
+int servoDelayMs      = 8000;
+
+/***********************************************************************
+ ============================ MEDICINE COUNTS ===========================
+************************************************************************/
+int morningCount = 10;
+int eveningCount = 10;
+int nightCount   = 10;
+
+/***********************************************************************
+ ============================ DAILY FLAGS ===============================
+************************************************************************/
+bool morningDone = false;
+bool eveningDone = false;
+bool nightDone   = false;
+
+/***********************************************************************
+ ============================ AUTO ENGINE ===============================
+************************************************************************/
+int lastCheckedMinute = -1;
+
+/***********************************************************************
+ ============================ TIME SETTINGS =============================
+************************************************************************/
+int morningHour = 8;
+int morningMin  = 0;
+int eveningHour = 14;
+int eveningMin  = 0;
+int nightHour   = 22;
+int nightMin    = 0;
+
+/***********************************************************************
+ ============================ MENU SYSTEM ===============================
+************************************************************************/
+int menuIndex = 0;
+unsigned long uptimeStart;
+
+/***********************************************************************
+ ============================ NTP CONFIG ================================
+************************************************************************/
+const char* ntpServer = "pool.ntp.org";
+const long  gmtOffset_sec = 19800;
+const int   daylightOffset_sec = 0;
+
+/***********************************************************************
+ ============================ FUNCTION PROTOTYPES =======================
+************************************************************************/
+void bootAnimation();
+void wifiAnimation();
+void ntpAnimation();
+void progressBar(const char* title);
+void handleButtons();
+void updateLCD();
+void autoDispenseEngine();
+void dispenseServo(Servo &s, int &count, const char* label);
+void resetDailyFlags();
+void beep(int ms);
+void lcdPrintClean(uint8_t col, uint8_t row, String text);
+String getUptimeString();
+
+/***********************************************************************
+ ============================ SETUP ====================================
+************************************************************************/
+void setup() {
+
+  Serial.begin(115200);
+  Wire.begin(21,22);
+  uptimeStart = millis();
+
+  pinMode(BTN_SET, INPUT_PULLUP);
+  pinMode(BTN_UP, INPUT_PULLUP);
+  pinMode(BTN_DOWN, INPUT_PULLUP);
+  pinMode(BUZZER, OUTPUT);
+  pinMode(LED, OUTPUT);
+
+  servoMorning.attach(SERVO_M_PIN);
+  servoEvening.attach(SERVO_E_PIN);
+  servoNight.attach(SERVO_N_PIN);
+
+  servoMorning.write(0);
+  servoEvening.write(0);
+  servoNight.write(0);
+
+  lcd.init();
+  lcd.backlight();
+
+  bootAnimation();
+  wifiAnimation();
+  ntpAnimation();
+
+  systemStatus = "SYSTEM READY";
+}
+
+/***********************************************************************
+ ============================ LOOP =====================================
+************************************************************************/
+void loop() {
+  Blynk.run();
+  handleButtons();
+  autoDispenseEngine();
+  updateLCD();
+  resetDailyFlags();
+}
+
+/***********************************************************************
+ ============================ BOOT ANIMATION ============================
+************************************************************************/
+void bootAnimation() {
+
+  lcd.clear();
+  lcdPrintClean(0,0,"SMART DISPENSER");
+  Blynk.virtualWrite(10,"Booting");
+  lcdPrintClean(0,1,"Booting");
+  delay(800);
+
+  for(int i=0;i<3;i++){
+    lcdPrintClean(10+i,1,".");
+    delay(300);
+  }
+
+  progressBar("Init System");
+}
+
+/***********************************************************************
+ ============================ WIFI ANIMATION ============================
+************************************************************************/
+void wifiAnimation() {
+
+  lcd.clear();
+  lcdPrintClean(0,0,"Connecting WiFi");
+  Blynk.virtualWrite(10,"Connecting WiFi");
+  WiFi.begin(ssid, pass);
+
+  int dot = 0;
+  while(WiFi.status() != WL_CONNECTED) {
+    lcdPrintClean(dot%16,1,".");
+    dot++;
+    delay(400);
+  }
+
+  wifiReady = true;
+  Blynk.begin(BLYNK_AUTH_TOKEN, ssid, pass);
+  progressBar("WiFi Connected");
+  Blynk.virtualWrite(10,"WiFi Connected");
+}
+
+/***********************************************************************
+ ============================ NTP ANIMATION =============================
+************************************************************************/
+void ntpAnimation() {
+
+  configTime(gmtOffset_sec, daylightOffset_sec, ntpServer);
+  lcd.clear();
+  lcdPrintClean(0,0,"Syncing Time");
+  Blynk.virtualWrite(10,"Syncing Time");
+
+  struct tm t;
+  while(!getLocalTime(&t)) {
+    lcdPrintClean(0,1,"Waiting...");
+    delay(500);
+  }
+
+  ntpTimeReady = true;
+  progressBar("Time Synced");
+  Blynk.virtualWrite(10,"Time Synced");
+}
+
+/***********************************************************************
+ ============================ PROGRESS BAR ==============================
+************************************************************************/
+void progressBar(const char* title) {
+
+  lcd.clear();
+  lcdPrintClean(0,0,title);
+
+  lcd.setCursor(0,1);
+  for(int i=0;i<16;i++){
+    lcd.print((char)255);
+    delay(70);
+  }
+}
+
+/***********************************************************************
+ ============================ BUTTON HANDLER ============================
+************************************************************************/
+void handleButtons() {
+
+  static unsigned long lastPress = 0;
+  if(millis() - lastPress < 300) return;
+
+  if(!digitalRead(BTN_SET)) {
+    menuIndex++;
+    if(menuIndex > 12) menuIndex = 0;
+    beep(40);
+    lastPress = millis();
+  }
+
+  if(!digitalRead(BTN_UP)) {
+
+    if(menuIndex == 2) dispenseServo(servoMorning, morningCount, "MAN MORNING");
+    if(menuIndex == 3) dispenseServo(servoEvening, eveningCount, "MAN EVENING");
+    if(menuIndex == 4) dispenseServo(servoNight, nightCount, "MAN NIGHT");
+
+    lastPress = millis();
+  }
+
+  if(!digitalRead(BTN_DOWN)) {
+    menuIndex = 0;
+    lastPress = millis();
+  }
+}
+
+/***********************************************************************
+ ============================ AUTO DISPENSE ENGINE ======================
+************************************************************************/
+void autoDispenseEngine() {
+
+  if(!autoModeEnabled || !ntpTimeReady) return;
+
+  struct tm t;
+  if(!getLocalTime(&t)) return;
+
+  int nowMinutes = t.tm_hour * 60 + t.tm_min;
+
+  if(nowMinutes == lastCheckedMinute) return;
+  lastCheckedMinute = nowMinutes;
+
+  int morningTarget = morningHour * 60 + morningMin;
+  int eveningTarget = eveningHour * 60 + eveningMin;
+  int nightTarget   = nightHour   * 60 + nightMin;
+
+  if(!morningDone && nowMinutes >= morningTarget) {
+    dispenseServo(servoMorning, morningCount, "AUTO MORNING");
+    morningDone = true;
+  }
+
+  if(!eveningDone && nowMinutes >= eveningTarget) {
+    dispenseServo(servoEvening, eveningCount, "AUTO EVENING");
+    eveningDone = true;
+  }
+
+  if(!nightDone && nowMinutes >= nightTarget) {
+    dispenseServo(servoNight, nightCount, "AUTO NIGHT");
+    nightDone = true;
+  }
+}
+
+/***********************************************************************
+ ============================ DAILY RESET ===============================
+************************************************************************/
+void resetDailyFlags() {
+
+  static int lastResetDay = -1;
+  struct tm t;
+  if(!getLocalTime(&t)) return;
+
+  if(t.tm_mday != lastResetDay && t.tm_hour == 0) {
+    morningDone = false;
+    eveningDone = false;
+    nightDone   = false;
+    lastCheckedMinute = -1;
+    lastResetDay = t.tm_mday;
+    systemStatus = "DAY RESET";
+  }
+}
+
+/***********************************************************************
+ ============================ DISPENSE FUNCTION =========================
+************************************************************************/
+void dispenseServo(Servo &s, int &count, const char* label) {
+
+  if(count <= 0) {
+    systemStatus = "NO MEDICINE";
+    return;
+  }
+
+  systemStatus = label;
+  lastAction   = label;
+  lcdPrintClean(0,1,"Dispensing>>>");
+  Blynk.virtualWrite(10,"Dispensing>>>");
+  digitalWrite(LED, HIGH);
+  digitalWrite(BUZZER, HIGH);
+
+  s.write(servoAngleDegrees);
+  delay(servoDelayMs);
+  s.write(0);
+
+  digitalWrite(LED, LOW);
+  digitalWrite(BUZZER, LOW);
+
+  count--;
+  systemStatus = "DISPENSE DONE";
+}
+
+/***********************************************************************
+ ============================ LCD UI ENGINE =============================
+************************************************************************/
+void updateLCD() {
+
+  struct tm t;
+  getLocalTime(&t);
+
+  String timeStr = "";
+  if(t.tm_hour < 10) timeStr += "0";
+  timeStr += String(t.tm_hour);
+  timeStr += ":";
+  if(t.tm_min < 10) timeStr += "0";
+  timeStr += String(t.tm_min);
+  timeStr += autoModeEnabled ? " Auto" : " Manual";
+
+  lcdPrintClean(0,0,timeStr);
+  Blynk.virtualWrite(10,systemStatus);
+  switch(menuIndex) {
+
+    case 0: lcdPrintClean(0,1,systemStatus); break;
+    case 1: lcdPrintClean(0,1,autoModeEnabled?"Auto ON":"Auto OFF"); break;
+    case 2: lcdPrintClean(0,1,"Manual Morning"); break;
+    case 3: lcdPrintClean(0,1,"Manual Evening"); break;
+    case 4: lcdPrintClean(0,1,"Manual Night"); break;
+    case 5: lcdPrintClean(0,1,"M:"+String(morningCount)+" E:"+String(eveningCount)); break;
+    case 6: lcdPrintClean(0,1,"N:"+String(nightCount)); break;
+    case 7: lcdPrintClean(0,1,"Servo "+String(servoAngleDegrees)); break;
+    case 8: lcdPrintClean(0,1,"Delay "+String(servoDelayMs)); break;
+    case 9: lcdPrintClean(0,1,"Uptime "+getUptimeString()); break;
+    case 10:lcdPrintClean(0,1,"Last "+lastAction); break;
+    case 11:lcdPrintClean(0,1,"WiFi OK"); break;
+    case 12:lcdPrintClean(0,1,"Time OK"); break;
+  }
+}
+
+/***********************************************************************
+ ============================ LCD CLEAN PRINT ===========================
+************************************************************************/
+void lcdPrintClean(uint8_t col, uint8_t row, String text) {
+  lcd.setCursor(col,row);
+  lcd.print("                ");
+  lcd.setCursor(col,row);
+  lcd.print(text);
+}
+
+/***********************************************************************
+ ============================ BUZZER ===================================
+************************************************************************/
+void beep(int ms) {
+  digitalWrite(BUZZER,HIGH);
+  delay(ms);
+  digitalWrite(BUZZER,LOW);
+}
+
+/***********************************************************************
+ ============================ UPTIME STRING =============================
+************************************************************************/
+String getUptimeString() {
+  unsigned long sec = (millis() - uptimeStart) / 1000;
+  unsigned long h = sec / 3600;
+  unsigned long m = (sec % 3600) / 60;
+  return String(h) + "h " + String(m) + "m";
+}
+
+/***********************************************************************
+ ============================ BLYNK HANDLERS ============================ 
+************************************************************************/
+BLYNK_WRITE(V0) {
+  autoModeEnabled = param.asInt();
+  morningDone = false;
+  eveningDone = false;
+  nightDone   = false;
+  lastCheckedMinute = -1;
+  systemStatus = autoModeEnabled ? "AUTO ENABLED" : "AUTO DISABLED";
+}
+
+BLYNK_WRITE(V1) { dispenseServo(servoMorning, morningCount, "APP MORNING"); }
+BLYNK_WRITE(V2) { dispenseServo(servoEvening, eveningCount, "APP EVENING"); }
+BLYNK_WRITE(V3) { dispenseServo(servoNight,   nightCount,   "APP NIGHT"); }
+
+BLYNK_WRITE(V4) { morningHour = param.asInt(); }
+BLYNK_WRITE(V5) { morningMin  = param.asInt(); }
+BLYNK_WRITE(V6) { eveningHour = param.asInt(); }
+BLYNK_WRITE(V7) { eveningMin  = param.asInt(); }
+BLYNK_WRITE(V8) { nightHour   = param.asInt(); }
+BLYNK_WRITE(V9) { nightMin    = param.asInt(); }
+
+/***********************************************************************
+ ============================ END OF FILE ===============================
+************************************************************************/
